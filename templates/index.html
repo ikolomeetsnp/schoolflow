@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SchoolFlow — расписание</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<script defer src="{{ url_for('static', filename='app.js') }}"></script>
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="brand"><div class="mark"><span></span><span></span><span></span><span></span></div><div>SchoolFlow<small>Учебная CRM</small></div></div>
+    <div class="nav-label">РАБОЧАЯ ОБЛАСТЬ</div>
+    <nav>
+      <button class="nav active" data-view="schedule"><span class="nav-icon">▦</span>Расписание</button>
+      <button class="nav" data-view="requests"><span class="nav-icon">⇄</span>Переносы<span id="nav-count" class="count">0</span></button>
+      <button class="nav" data-view="people"><span class="nav-icon">♙</span>Участники</button>
+      <button class="nav" data-view="history"><span class="nav-icon">◷</span>История</button>
+    </nav>
+    <div class="sidebar-bottom"><div class="demo"><span class="dot"></span>Демо-режим</div><div class="profile"><div class="avatar">М</div><div>Менеджер<small>Рабочее пространство</small></div></div></div>
+  </aside>
+  <main>
+    <header class="topbar"><span id="breadcrumb">Расписание</span><span class="top-note">Учебные данные · локальное время школы</span></header>
+    <section class="content" id="app"><div class="loading">Загружаем расписание…</div></section>
+  </main>
+</div>
+<dialog id="modal"><div id="modal-content"></div></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+<script>document.addEventListener('keydown',e=>{if(e.key==='Escape')document.getElementById('modal').close()})</script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+school.db
+school.db-*
+.vscode/
+school-v02.db
+school-v02.db-*
+school-v03.db
+school-v03.db-*
+school-v04.db
+school-v04.db-*
