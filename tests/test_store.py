@@ -213,6 +213,135 @@ class ScheduleTest(unittest.TestCase):
         self.assertEqual(before,len(store.state(self.c)["lessons"]))
         self.assertIn(1,store.active_students(self.c,self.g["id"]))
 
+    def temp_target(self,start=None):
+        start=start or store.stamp(store.parse(self.g["start"]).replace(hour=9,minute=0))
+        self.atomic(store.resolve,1,"temp_group",True,start=start)
+        return store.one(self.c,"SELECT target_id FROM requests WHERE id=1")["target_id"]
+
+    def group_request(self,sid=2,source=None):
+        return self.atomic(store.create_request,source or self.g["id"],sid,"student","Разовая отработка")
+
+    def test_temp_group_creates_nonrecurring_ninety_minute_lesson(self):
+        before=store.state(self.c)
+        tid=self.temp_target()
+        t=store.lesson(self.c,tid)
+        self.assertEqual("group",t["kind"])
+        self.assertEqual(90,t["duration"])
+        self.assertIsNone(t["group_id"])
+        self.assertIsNone(t["template_id"])
+        self.assertIsNone(t["parent_lesson_id"])
+        self.assertEqual([1],store.active_students(self.c,tid))
+        self.assertNotIn(1,store.active_students(self.c,self.g["id"]))
+        self.assertEqual([2,3,4],store.active_students(self.c,self.g["id"]))
+        st=store.state(self.c)
+        self.assertEqual(before["groups"],st["groups"])
+        self.assertEqual(before["members"],st["members"])
+        self.assertEqual(before["templates"],st["templates"])
+        visible=next(l for l in st["lessons"] if l["id"]==tid)
+        self.assertTrue(visible["temporary"])
+        self.assertEqual(6,visible["capacity"])
+        later=(store.week_date(st["seed_week"])+timedelta(days=70)).isoformat()
+        self.atomic(store.ensure_week,later)
+        self.assertEqual(1,len(store.rows(self.c,"SELECT * FROM lessons WHERE kind='group' AND group_id IS NULL")))
+
+    def test_temp_group_duration_availability_and_conflict(self):
+        week=store.state(self.c)["seed_week"]
+        result=self.atomic(store.availability,1,week,"temp_group")
+        self.assertEqual(90,result["duration"])
+        # 60 minutes before the regular group is enough only for individual makeup.
+        start=store.stamp(store.parse(self.g["start"])-timedelta(minutes=60))
+        self.assertNotIn(start,result["starts"])
+        with self.assertRaisesRegex(store.RuleError,"Преподаватель занят"):
+            self.atomic(store.resolve,1,"temp_group",True,start=start)
+        self.assertEqual("open",store.one(self.c,"SELECT status FROM requests WHERE id=1")["status"])
+
+    def test_temp_group_join_and_undo_both_orders(self):
+        tid=self.temp_target()
+        rid=self.group_request()
+        result=self.atomic(store.availability,rid,store.state(self.c)["seed_week"],"temp_group")
+        candidate=next(e for e in result["events"] if e["id"]==tid)
+        self.assertTrue(candidate["candidate"])
+        self.assertTrue(candidate["eligible"])
+        self.assertEqual(1,candidate["occupied"])
+        self.assertEqual(6,candidate["capacity"])
+        self.assertNotIn(candidate["start"],result["starts"])
+        self.atomic(store.resolve,rid,"group",True,target=tid)
+        self.assertEqual([1,2],store.active_students(self.c,tid))
+        # The creator can cancel first without deleting the other pupil's lesson.
+        self.atomic(store.undo,1)
+        self.assertEqual([2],store.active_students(self.c,tid))
+        self.assertIn(1,store.active_students(self.c,self.g["id"]))
+        self.atomic(store.undo,rid)
+        self.assertIsNone(store.one(self.c,"SELECT id FROM lessons WHERE id=?",(tid,)))
+        self.assertEqual([1,2,3,4],store.active_students(self.c,self.g["id"]))
+        # Conversely the joiner can cancel first.
+        r1=self.group_request(1)
+        r2=self.group_request(2)
+        self.atomic(store.resolve,r1,"temp_group",True,start=store.stamp(store.parse(self.g["start"]).replace(hour=9,minute=0)))
+        tid=store.one(self.c,"SELECT target_id FROM requests WHERE id=?",(r1,))["target_id"]
+        self.atomic(store.resolve,r2,"group",True,target=tid)
+        self.atomic(store.undo,r2)
+        self.assertEqual([1],store.active_students(self.c,tid))
+        self.atomic(store.undo,r1)
+        self.assertIsNone(store.one(self.c,"SELECT id FROM lessons WHERE id=?",(tid,)))
+
+    def test_temp_group_other_teacher_and_subject(self):
+        tid=self.temp_target()
+        other=next(l for l in store.state(self.c)["lessons"] if l["kind"]=="group" and l["group_id"] and l["subject"]==self.g["subject"] and l["teacher_id"]!=self.g["teacher_id"] and l["start"]>=store.state(self.c)["seed_week"])
+        sid=store.active_students(self.c,other["id"])[0]
+        rid=self.group_request(sid,other["id"])
+        with self.assertRaisesRegex(store.RuleError,"согласовать замену"):
+            self.atomic(store.resolve,rid,"group",True,target=tid)
+        self.atomic(store.resolve,rid,"group",True,target=tid,allow_other=True)
+        self.assertIn(sid,store.active_students(self.c,tid))
+        wrong=next(l for l in store.state(self.c)["lessons"] if l["kind"]=="group" and l["group_id"] and l["subject"]!=self.g["subject"] and l["start"]>=store.state(self.c)["seed_week"])
+        rid=self.group_request(store.active_students(self.c,wrong["id"])[0],wrong["id"])
+        with self.assertRaisesRegex(store.RuleError,"Предмет должен совпадать"):
+            self.atomic(store.resolve,rid,"group",True,target=tid,allow_other=True)
+
+    def test_temp_group_individuals_cannot_join_or_create(self):
+        tid=self.temp_target()
+        week=store.state(self.c)["seed_week"]
+        for mode in ("group","temp_group"):
+            with self.assertRaises(store.RuleError):
+                self.atomic(store.availability,2,week,mode)
+            with self.assertRaises(store.RuleError):
+                self.atomic(store.resolve,2,mode,True,start="2090-01-01T10:00",target=tid,allow_other=True)
+        with self.assertRaisesRegex(store.RuleError,"разовая отработка"):
+            self.atomic(store.create_request,tid,1,"student","Снова перенести")
+        self.assertEqual("open",store.one(self.c,"SELECT status FROM requests WHERE id=2")["status"])
+
+    def test_temp_group_capacity_and_join_conflict(self):
+        tid=self.temp_target()
+        t=store.lesson(self.c,tid)
+        rid=self.group_request()
+        # A conflicting lesson of the pupil (not the teacher) must block joining.
+        collision=self.atomic(store.add_lesson,4,None,"ОГЭ Русский Язык","individual",t["start"],60,[2])
+        with self.assertRaisesRegex(store.RuleError,"занят"):
+            self.atomic(store.resolve,rid,"group",True,target=tid)
+        with store.transaction(self.c):
+            self.c.execute("DELETE FROM participants WHERE lesson_id=?",(collision,))
+            self.c.execute("DELETE FROM lessons WHERE id=?",(collision,))
+            self.c.executemany("INSERT INTO participants VALUES(?,?,'active')",[(tid,sid) for sid in (5,6,7,8,9)])
+        with self.assertRaisesRegex(store.RuleError,"свободных мест"):
+            self.atomic(store.resolve,rid,"group",True,target=tid)
+        self.assertIn(2,store.active_students(self.c,self.g["id"]))
+
+    def test_temp_group_api_persistence(self):
+        app=create_app(self.path)
+        week=store.state(self.c)["seed_week"]
+        with app.test_client() as client:
+            response=client.get("/api/requests/1/availability?week="+week+"&mode=temp_group")
+            self.assertEqual(90,response.json["duration"])
+            start=response.json["starts"][0]
+            self.assertEqual(200,client.post("/api/requests/1/resolve",json={"mode":"temp_group","confirmed":True,"start":start}).status_code)
+        restarted=create_app(self.path)
+        with restarted.test_client() as client:
+            st=client.get("/api/state").json
+            group=next(l for l in st["lessons"] if l["temporary"])
+            self.assertEqual(start,group["start"])
+            self.assertEqual(90,group["duration"])
+
     def test_partial_conflict_and_boundary(self):
         start=store.stamp(store.parse(self.g["start"])+timedelta(minutes=45))
         self.assertTrue(store.conflicts(self.c,self.g["teacher_id"],[],start,60))

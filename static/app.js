@@ -13,6 +13,7 @@ const monday=d=>{let x=day(d);x.setDate(x.getDate()-((x.getDay()+6)%7));return l
 const dateLabel=s=>s?fullDateFmt.format(day(s.slice(0,10)))+" · "+s.slice(11,16):"—";
 const timeMinutes=s=>Number(s.slice(11,13))*60+Number(s.slice(14,16));
 const clock=m=>String(Math.floor(m/60)).padStart(2,"0")+":"+String(m%60).padStart(2,"0");
+const lessonKind=l=>l.temporary?"Разовая групповая отработка":kindLabel(l.kind);
 const kindLabel=k=>({group:"Групповое",individual:"Индивидуальное",makeup:"Отработка"}[k]||k);
 const statLabel=s=>({open:"На согласовании",resolved:"Подтверждена",cancelled:"Закрыта",undone:"Отменена"}[s]||s);
 const lesson=id=>db.lessons.find(l=>l.id===id);
@@ -60,7 +61,7 @@ function dayLessons(items,min,hour){
   for(const l of items){const s=timeMinutes(l.start);if(s>=end&&current.length){clusters.push(current);current=[];end=-1}current.push(l);end=Math.max(end,s+l.duration)}
   if(current.length)clusters.push(current);
   return clusters.map(cluster=>{let lanes=[];let positioned=cluster.map(l=>{let s=timeMinutes(l.start),i=lanes.findIndex(x=>x<=s);if(i<0){i=lanes.length;lanes.push(0)}lanes[i]=s+l.duration;return {l,i}});return positioned.map(({l,i})=>{let s=timeMinutes(l.start);let pending=db.requests.some(r=>r.source_id===l.id&&r.status==="open");let top=(s-min)/60*hour+2,h=l.duration/60*hour-4,w=100/lanes.length;
-    return '<button class="lesson '+(pending?"alert":"")+'" title="'+fmt((l.group_name||l.subject)+" · "+l.teacher_name+" · "+active(l).map(p=>p.name).join(", "))+'" onclick="showLesson('+l.id+')" style="--teacher:'+fmt(l.color)+';--lessonbg:'+fmt(l.color)+'18;top:'+top+'px;height:'+h+'px;left:calc('+(i*w)+'% + 3px);width:calc('+w+'% - 6px)"><span class="lesson-time">'+clock(s)+'–'+clock(s+l.duration)+'</span><span class="lesson-title">'+fmt(l.subject)+'</span><span class="lesson-teacher">'+fmt(l.teacher_name)+'</span><span class="lesson-students">'+fmt(l.kind==="group"?active(l).length+" уч. · "+weekdays[(day(l.start.slice(0,10)).getDay()+6)%7].toLowerCase()+" "+clock(s):active(l).map(p=>p.name).join(", "))+'</span></button>'
+    return '<button class="lesson '+(pending?"alert":"")+'" title="'+fmt((l.group_name||l.subject)+" · "+l.teacher_name+" · "+active(l).map(p=>p.name).join(", "))+'" onclick="showLesson('+l.id+')" style="--teacher:'+fmt(l.color)+';--lessonbg:'+fmt(l.color)+'18;top:'+top+'px;height:'+h+'px;left:calc('+(i*w)+'% + 3px);width:calc('+w+'% - 6px)"><span class="lesson-time">'+clock(s)+'–'+clock(s+l.duration)+'</span><span class="lesson-title">'+fmt(l.subject)+'</span><span class="lesson-teacher">'+fmt(l.teacher_name)+'</span><span class="lesson-students">'+fmt(l.temporary?"Отработка · "+active(l).length+"/"+l.capacity+" уч.":l.kind==="group"?active(l).length+" уч. · "+weekdays[(day(l.start.slice(0,10)).getDay()+6)%7].toLowerCase()+" "+clock(s):active(l).map(p=>p.name).join(", "))+'</span></button>'
   }).join("")}).join("");
 }
 function renderRequests(){
@@ -95,20 +96,21 @@ function openModal(title,sub,body,footer,wide=false){
 }
 const closeBtn='<button class="btn" onclick="modal.close()">Закрыть</button>';
 function showError(message){const e=document.querySelector("#error");if(e){e.textContent=message;e.classList.add("show");e.scrollIntoView({block:"nearest"})}else toast(message)}
-function detail(l){return '<div class="detail-grid"><div><span>Дата и время</span><b>'+dateLabel(l.start)+' · '+l.duration+' мин</b></div><div><span>Преподаватель</span><b>'+fmt(l.teacher_name)+'</b></div><div><span>Предмет</span><b>'+fmt(l.subject)+'</b></div><div><span>Тип занятия</span><b>'+kindLabel(l.kind)+'</b></div></div>'}
+function detail(l){return '<div class="detail-grid"><div><span>Дата и время</span><b>'+dateLabel(l.start)+' · '+l.duration+' мин</b></div><div><span>Преподаватель</span><b>'+fmt(l.teacher_name)+'</b></div><div><span>Предмет</span><b>'+fmt(l.subject)+'</b></div><div><span>Тип занятия</span><b>'+lessonKind(l)+'</b></div></div>'}
 function showLesson(id){
   const l=lesson(id);
   const participants=l.participants.map(p=>{
     const pending=db.requests.find(r=>r.source_id===id&&r.student_id===p.student_id&&r.status==="open");
     const guest=l.kind==="group"&&!db.members.some(m=>m.group_id===l.group_id&&m.student_id===p.student_id);
-    const status=p.status!=="active"?"Назначена замена":pending?"На согласовании":guest?"Разовый гость":"Участвует";
+    const status=p.status!=="active"?"Назначена замена":pending?"На согласовании":l.temporary?"Участник отработки":guest?"Разовый гость":"Участвует";
     const color=p.status!=="active"?"cancelled":pending?"open":"resolved";
     const canMove=isFuture(l)&&p.status==="active"&&!guest;
     const action=canMove?`<button class="btn move-student" onclick="${pending?'openResolve('+pending.id+')':'newRequest('+id+','+p.student_id+')'}">Перенести занятие</button>`:"";
     return `<div class="participant lesson-participant"><div class="participant-info"><b>${fmt(p.name)}</b><span class="tag ${color}">${status}</span></div>${action}</div>`;
   }).join("");
   openModal(fmt(l.subject),fmt(l.group_name||kindLabel(l.kind)),
-    detail(l)+'<div><h3>Ученики</h3>'+participants+'</div>'+
+    detail(l)+'<div><h3>Ученики'+(l.temporary?' · '+active(l).length+'/'+l.capacity:'')+'</h3>'+participants+'</div>'+
+    (l.temporary?'<div class="notice">Разовое занятие. Чтобы изменить участие ученика, отмените его перенос в истории и согласуйте новый.</div>':'')+
     (!isFuture(l)?'<div class="notice warn">Прошедшие или текущие занятия изменить нельзя.</div>':''),closeBtn);
 }
 function newRequest(id,sid){
@@ -144,14 +146,16 @@ function selectGroup(value){
   if(!target)return;
   if(!target.eligible){showError(target.reason||"Эта группа недоступна.");return}
   resolving.selected=value;resolving.selectedTarget=target;
+  const manual=document.querySelector("#manual");if(manual)manual.value="";
+
   document.querySelector("#error")?.classList.remove("show");
   document.querySelector("#confirmed").checked=false;
   updateSelectedTime();
 }
 function renderResolve(){
   const {id,r,mode,selected}=resolving,l=lesson(r.source_id);
-  const group=mode==="group";
-  const tab=r.kind==="group"?`<div class="tabbar transfer-tabs"><button class="${group?"selected":""}" onclick="chooseMode('group')">Другая группа · 90 мин</button><button class="${!group?"selected":""}" onclick="chooseMode('makeup')">Индивидуальная отработка · 60 мин</button></div>`:"";
+  const group=mode==="group", temporary=mode==="temp_group", duration=temporary?90:60;
+  const tab=r.kind==="group"?`<div class="tabbar transfer-tabs"><button class="${group?"selected":""}" onclick="chooseMode('group')">Другая группа · 90 мин</button><button class="${mode==="makeup"?"selected":""}" onclick="chooseMode('makeup')">Индивидуальная отработка · 60 мин</button><button class="${temporary?"selected":""}" onclick="chooseMode('temp_group')">Разовая группа · 90 мин</button></div>`:"";
   let body=`<div class="transfer-context"><div><span class="muted small">Исходное: </span><b>${dateLabel(l.start)} · ${l.duration} мин · ${fmt(l.teacher_name)}</b></div><p class="small muted" title="${fmt(r.reason)}">Причина: ${fmt(r.reason)}</p></div>`+tab+'<div id="availability"><div class="loading">Загружаем расписание…</div></div>';
   const actions=`<div class="transfer-actions"><button class="btn danger" onclick="openCancel(${id})">Закрыть без переноса</button><button class="btn primary" onclick="applyResolution(this)">Подтвердить перенос</button></div>`;
   const confirmed='<label class="check"><input id="confirmed" type="checkbox" onchange="clearTransferError()">Новое время согласовано с учеником и преподавателем (преподавателями)</label>';
@@ -160,24 +164,25 @@ function renderResolve(){
     footer=`<div class="transfer-footer"><div id="picked-time" class="selected-readout"><span class="muted small">Разовое посещение · 90 мин</span><strong>Выберите группу на календаре</strong></div><div id="other-warning"></div>
       <div class="transfer-footer-bottom">${confirmed}${actions}</div></div>`;
   }else{
-    footer=`<div class="transfer-footer"><div class="selected-time"><div class="field"><label for="manual">Новое время (можно задать вручную)</label><input id="manual" type="datetime-local" value="${fmt(typeof selected==="string"?selected:"")}" min="${fmt(db.now)}" onchange="manualChanged()"></div>
-      <div id="picked-time" class="selected-readout"><span class="muted small">Выбранное занятие · 60 мин</span><strong>Выберите свободное время</strong></div></div>
+    footer=`<div class="transfer-footer"><div class="selected-time"><div class="field"><label for="manual">${temporary?"Создать группу: новое время":"Новое время (можно задать вручную)"}</label><input id="manual" type="datetime-local" value="${fmt(typeof selected==="string"?selected:"")}" min="${fmt(db.now)}" onchange="manualChanged()"></div>
+      <div id="picked-time" class="selected-readout"><span class="muted small">Выбранное занятие · ${duration} мин</span><strong>Выберите свободное время</strong></div></div><div id="other-warning"></div>
       <div class="transfer-footer-bottom">${confirmed}${actions}</div></div>`;
   }
   openModal("Перенос занятия",fmt(r.student_name+" · "+r.subject+" · заявка #"+id),body,footer,true);
   updateSelectedTime();loadAvailability(true);
 }
 
+const availabilityMode=mode=>["group","temp_group"].includes(mode)?mode:"time";
 async function loadAvailability(scrollToSource=false){
   const flow=resolving;
   if(!flow)return;
   const target=document.querySelector("#availability");
   if(!target)return;
-  const requested=flow.week,mode=flow.mode==="group"?"group":"time";
+  const requested=flow.week,mode=availabilityMode(flow.mode);
   target.innerHTML='<div class="loading">Загружаем занятость…</div>';
   try{
     const availability=await api("/api/requests/"+flow.id+"/availability?week="+encodeURIComponent(requested)+"&mode="+mode);
-    if(resolving!==flow||flow.week!==requested||(flow.mode==="group"?"group":"time")!==mode||!modal.open||!target.isConnected)return;
+    if(resolving!==flow||flow.week!==requested||availabilityMode(flow.mode)!==mode||!modal.open||!target.isConnected)return;
     flow.availability=availability;
     renderAvailability(scrollToSource);
   }catch(e){
@@ -196,7 +201,7 @@ function renderAvailability(scrollToSource=false){
   const d=resolving.availability,r=resolving.r;
   const l=lesson(r.source_id), target=document.querySelector("#availability");
   if(!d||!target)return;
-  const group=d.mode==="group";
+  const group=d.mode==="group", temporary=d.mode==="temp_group";
   const eventMin=d.events.length?Math.min(...d.events.map(e=>Math.floor(timeMinutes(e.start)/60)*60)):d.min_minutes;
   const eventMax=d.events.length?Math.max(...d.events.map(e=>Math.ceil((timeMinutes(e.start)+e.duration)/60)*60)):d.max_minutes;
   const from=group?eventMin:Math.min(d.min_minutes,eventMin);
@@ -206,9 +211,9 @@ function renderAvailability(scrollToSource=false){
   const dates=weekdays.map((_,i)=>addDays(d.week,i));
   const weekLabel=dayFmt.format(day(d.week))+(d.week.slice(0,4)!==dates[6].slice(0,4)?" "+d.week.slice(0,4):"")+" — "+dayFmt.format(day(dates[6]))+" "+dates[6].slice(0,4);
   target.innerHTML=`<div class="availability-panel">
-    <div class="availability-toolbar"><div><h3>${group?"Выберите группу на календаре":"Выберите свободное время"}</h3><span class="small muted">${group?"Группы по предмету "+fmt(r.subject)+" и занятость ученика/преподавателя":"Занятия: "+fmt(l.teacher_name)+" и "+fmt(r.student_name)}</span></div>
+    <div class="availability-toolbar"><div><h3>${group?"Выберите группу на календаре":temporary?"Создайте разовую группу или присоединитесь к существующей":"Выберите свободное время"}</h3><span class="small muted">${group?"Группы по предмету "+fmt(r.subject)+" и занятость ученика/преподавателя":temporary?"Разовые группы по предмету · 90 минут":"Занятия: "+fmt(l.teacher_name)+" и "+fmt(r.student_name)}</span></div>
     <div class="availability-controls"><button class="btn icon-btn" aria-label="Предыдущая неделя подбора" onclick="shiftAvailability(-7)">‹</button><b>${fmt(weekLabel)}</b><button class="btn icon-btn" aria-label="Следующая неделя подбора" onclick="shiftAvailability(7)">›</button><input type="date" aria-label="Перейти к дате" value="${d.week}" onchange="jumpAvailability(this.value)"></div></div>
-    <div class="availability-legend">${group?'<span><i class="legend-own"></i> Свой преподаватель (приоритет)</span><span><i class="legend-other"></i> Другой преподаватель</span><span><i class="legend-unavailable"></i> Недоступная группа</span>':''}<span><i class="legend-teacher"></i> Преподаватель занят</span><span><i class="legend-student"></i> Ученик занят</span><span><i class="legend-both"></i> Оба заняты</span>${group?'':'<span><i class="legend-free"></i> Доступное начало</span>'}</div>
+    <div class="availability-legend">${(group||temporary)?'<span><i class="legend-own"></i> Свой преподаватель (приоритет)</span><span><i class="legend-other"></i> Другой преподаватель</span><span><i class="legend-unavailable"></i> Недоступная группа</span>':''}<span><i class="legend-teacher"></i> Преподаватель занят</span><span><i class="legend-student"></i> Ученик занят</span><span><i class="legend-both"></i> Оба заняты</span>${group?'':'<span><i class="legend-free"></i> Доступное начало</span>'}</div>
     <div class="availability-scroll" id="availability-scroll"><div class="availability-grid">
       <div class="availability-days"><div></div>${dates.map((date,i)=>`<div class="availability-day"><span>${["Понедельник","Вторник","Среда","Четверг","Пятница","Суббота","Воскресенье"][i]}</span><b>${dayFmt.format(day(date))}</b></div>`).join("")}</div>
       <div class="availability-body" style="height:${height}px;--hour:${hour}px">
@@ -216,12 +221,12 @@ function renderAvailability(scrollToSource=false){
         ${dates.map(date=>{
           const cells=group?"":Array.from({length:Math.ceil((until-from)/d.step)},(_,i)=>{
             const m=from+i*d.step, start=date+"T"+clock(m), available=valid.has(start);
-            return `<button class="slot-cell ${available?"free":"blocked"}" type="button" data-start="${start}" aria-label="${fmt(dateLabel(start))} · ${available?"доступно":"недоступно"}" title="${clock(m)} · ${available?"доступно":"нет свободных 60 минут"}" style="top:${i*cell}px;height:${cell}px" ${available?`onclick="pickCalendarStart('${start}')"`:"disabled"}><span>${clock(m)}</span></button>`;
+            return `<button class="slot-cell ${available?"free":"blocked"}" type="button" data-start="${start}" aria-label="${fmt(dateLabel(start))} · ${available?"доступно":"недоступно"}" title="${clock(m)} · ${available?"доступно":"нет свободных "+d.duration+" минут"}" style="top:${i*cell}px;height:${cell}px" ${available?`onclick="pickCalendarStart('${start}')"`:"disabled"}><span>${clock(m)}</span></button>`;
           }).join("");
           return `<div class="availability-col" data-day="${date}">${cells}${busyEvents(d.events.filter(e=>e.start.slice(0,10)===date),from,hour)}</div>`;
         }).join("")}
       </div>
-    </div></div><div class="availability-hint small muted">${group?"Нажмите на подходящую группу. Разовое посещение не меняет постоянный состав. "+(!d.events.some(e=>e.candidate&&e.eligible)?"На этой неделе нет доступных групп.":""):"Нажмите свободную ячейку для урока на 60 минут. "+(!d.starts.length?"На этой неделе свободных вариантов нет.":"")}</div>
+    </div></div><div class="availability-hint small muted">${group?"Нажмите на подходящую группу. Разовое посещение не меняет постоянный состав. "+(!d.events.some(e=>e.candidate&&e.eligible)?"На этой неделе нет доступных групп.":""):(temporary?"Свободная ячейка создаёт новую группу на 90 минут; цветная карточка добавляет ученика в готовую разовую группу. ":"Нажмите свободную ячейку для урока на 60 минут. ")+(!d.starts.length?"На этой неделе свободных вариантов нет.":"")}</div>
   </div>`;
   target.dataset.from=from;target.dataset.until=until;target.dataset.hour=hour;
   updateSelectedTime();
@@ -247,20 +252,20 @@ function busyEvents(events,from,hour){
         const css=!e.eligible?"unavailable":e.same_teacher?"own":"other";
         const selected=resolving.selected===e.id?" selected":"";
         const label=e.eligible?(e.same_teacher?"Свой преподаватель":"Другой преподаватель"):"Недоступно";
-        return `<button class="busy-event group-candidate ${css}${selected}" data-group-id="${e.id}" type="button" style="${position}" onclick="selectGroup(${e.id})" title="${fmt(e.group_name+" · "+e.teacher_name+" · "+(e.reason||label))}" aria-label="${fmt(e.group_name+" · "+dateLabel(e.start)+" · "+e.teacher_name+" · "+label)}"><strong>${clock(start)}–${clock(start+e.duration)}</strong><span>${fmt(e.teacher_name)}</span><span>${label} · ${e.occupied}/${e.capacity}</span>${!e.eligible?`<span>${fmt(e.reason)}</span>`:""}</button>`;
+        return `<button class="busy-event group-candidate ${css}${selected}" data-group-id="${e.id}" type="button" style="${position}" onclick="selectGroup(${e.id})" title="${fmt(e.group_name+" · "+e.teacher_name+" · "+(e.reason||label))}" aria-label="${fmt(e.group_name+" · "+dateLabel(e.start)+" · "+e.teacher_name+" · "+label)}"><strong>${clock(start)}–${clock(start+e.duration)}</strong><span>${e.temporary?"Разовая группа":fmt(e.teacher_name)}</span><span>${e.temporary?fmt(e.teacher_name):label} · ${e.occupied}/${e.capacity}</span>${!e.eligible?`<span>${fmt(e.reason)}</span>`:""}</button>`;
       }
       return `<div class="busy-event ${role}" style="${position}"><strong>${clock(start)}–${clock(start+e.duration)}</strong><span>${label}</span><span>${fmt(e.subject)}</span>${e.source&&role!=="source"?'<span>Исходная группа</span>':""}</div>`;
     }).join("");
   }).join("");
 }
 function pickCalendarStart(start){
-  resolving.selected=start;document.querySelector("#manual").value=start;
+  resolving.selected=start;resolving.selectedTarget=null;document.querySelector("#manual").value=start;
   document.querySelector("#confirmed").checked=false;
   updateSelectedTime();
 }
 function manualChanged(){
   const start=document.querySelector("#manual").value;
-  resolving.selected=start||null;
+  resolving.selected=start||null;resolving.selectedTarget=null;
   document.querySelector("#confirmed").checked=false;
   if(start&&monday(start.slice(0,10))!==resolving.week){
     resolving.week=monday(start.slice(0,10));loadAvailability(true);
@@ -271,42 +276,43 @@ function updateSelectedTime(){
   if(!resolving)return;
   const start=resolving.selected, readout=document.querySelector("#picked-time");
   if(!readout)return;
-  if(resolving.mode==="group"){
-    const g=resolving.selectedTarget;
-    readout.innerHTML=`<span class="muted small">Разовое посещение · 90 мин</span><strong>${g?fmt(g.group_name)+" · "+dateLabel(g.start)+" · "+fmt(g.teacher_name):"Выберите группу на календаре"}</strong>`;
-    document.querySelectorAll(".group-candidate").forEach(el=>el.classList.toggle("selected",Number(el.dataset.groupId)===resolving.selected));
-    const warning=document.querySelector("#other-warning");
-    if(warning){
-      const prior=warning.querySelector("#other")?.checked===true;
-      const prevId=warning.dataset.groupId;
-      warning.dataset.groupId=g?String(g.id):"";
-      warning.innerHTML=g&&!g.same_teacher?`<label class="check other-confirm"><input id="other" type="checkbox" onchange="clearTransferError()" ${prior&&prevId===String(g.id)?"checked":""}><span><b>Другой преподаватель.</b> Перенос к нему рекомендуется только в крайнем случае, когда нет подходящего варианта у своего. Ученик и оба преподавателя согласны.</span></label>`:"";
-    }
-    return;
+  const g=resolving.selectedTarget, group=resolving.mode==="group", temporary=resolving.mode==="temp_group", duration=temporary?90:60;
+  document.querySelectorAll(".group-candidate").forEach(el=>el.classList.toggle("selected",Number(el.dataset.groupId)===resolving.selected));
+  const warning=document.querySelector("#other-warning");
+  if(warning){
+    const prior=warning.querySelector("#other")?.checked===true;
+    const prevId=warning.dataset.groupId;
+    warning.dataset.groupId=g?String(g.id):"";
+    warning.innerHTML=g&&!g.same_teacher?`<label class="check other-confirm"><input id="other" type="checkbox" onchange="clearTransferError()" ${prior&&prevId===String(g.id)?"checked":""}><span><b>Другой преподаватель.</b> Перенос к нему рекомендуется только в крайнем случае, когда нет подходящего варианта у своего. Ученик и оба преподавателя согласны.</span></label>`:"";
   }
-  readout.innerHTML=`<span class="muted small">Выбранное занятие · 60 мин</span><strong>${start?dateLabel(start)+"–"+clock(timeMinutes(start)+60):"Выберите свободное время"}</strong>`;
+  if(group||g){
+    readout.innerHTML=`<span class="muted small">${temporary?"Присоединение к разовой группе":"Разовое посещение"} · 90 мин</span><strong>${g?fmt(g.group_name)+" · "+dateLabel(g.start)+" · "+fmt(g.teacher_name):"Выберите группу на календаре"}</strong>`;
+  }else{
+    readout.innerHTML=`<span class="muted small">${temporary?"Новая разовая группа":"Выбранное занятие"} · ${duration} мин</span><strong>${start?dateLabel(start)+"–"+clock(timeMinutes(start)+duration):temporary?"Выберите свободное время или разовую группу":"Выберите свободное время"}</strong>`;
+  }
   const target=document.querySelector("#availability");
   if(!target)return;
   target.querySelectorAll(".slot-cell.selected").forEach(e=>e.classList.remove("selected"));
   target.querySelectorAll(".selection-preview").forEach(e=>e.remove());
-  if(!start||!target.querySelector(".availability-grid"))return;
+  if(typeof start!=="string"||!start||!target.querySelector(".availability-grid"))return;
   const cell=Array.from(target.querySelectorAll(".slot-cell.free")).find(x=>x.dataset.start===start);
   cell?.classList.add("selected");
   const col=Array.from(target.querySelectorAll(".availability-col")).find(x=>x.dataset.day===start.slice(0,10));
   const m=timeMinutes(start),from=Number(target.dataset.from),until=Number(target.dataset.until),hour=Number(target.dataset.hour);
-  if(col&&m>=from&&m+60<=until){
+  if(col&&m>=from&&m+duration<=until){
     const box=document.createElement("div");box.className="selection-preview"+(cell?"":" manual");
-    box.style.top=((m-from)/60*hour+2)+"px";box.style.height=(hour-4)+"px";
-    box.textContent=clock(m)+"–"+clock(m+60)+" · Перенос";
+    box.style.top=((m-from)/60*hour+2)+"px";box.style.height=(hour*duration/60-4)+"px";
+    box.textContent=clock(m)+"–"+clock(m+duration)+(temporary?" · Разовая группа":" · Перенос");
     col.appendChild(box);
   }
 }
 async function applyResolution(btn){
-  const {id,mode,selected}=resolving;
+  const {id,mode,selected,selectedTarget}=resolving;
   await busy(btn,async()=>{
-    if(mode==="group"?!selected:!document.querySelector("#manual").value)throw Error("Сначала выберите вариант переноса.");
-    const body={mode,confirmed:document.querySelector("#confirmed").checked,allow_other:document.querySelector("#other")?.checked===true};
-    if(mode==="group")body.target_id=selected;else body.start=document.querySelector("#manual").value;
+    const joining=mode==="group"||Boolean(selectedTarget);
+    if(joining?!selectedTarget:!document.querySelector("#manual")?.value)throw Error("Сначала выберите вариант переноса.");
+    const body={mode:joining?"group":mode,confirmed:document.querySelector("#confirmed").checked,allow_other:document.querySelector("#other")?.checked===true};
+    if(joining)body.target_id=selectedTarget.id;else body.start=document.querySelector("#manual").value;
     await api("/api/requests/"+id+"/resolve",body);modal.close();await refresh();showView("requests");toast("Расписание обновлено");
   });
 }

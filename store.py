@@ -9,6 +9,7 @@ ACTIVE = "active"
 GROUP_DURATION = 90
 INDIVIDUAL_DURATION = 60
 SLOT_STEP = 30
+TEMP_GROUP_CAPACITY = 6
 FMT = "%Y-%m-%dT%H:%M"
 
 
@@ -264,6 +265,23 @@ def lesson(c, lid):
     return require(one(c,"SELECT * FROM lessons WHERE id=?",(lid,)), "Занятие не найдено.")
 
 
+def is_temporary_group(l):
+    """A one-off group has no permanent membership or recurring template."""
+    return l["kind"] == "group" and l["group_id"] is None
+
+
+def is_regular_group(l):
+    return l["kind"] == "group" and l["group_id"] is not None
+
+
+def group_capacity(c, l):
+    return TEMP_GROUP_CAPACITY if is_temporary_group(l) else one(c,"SELECT capacity FROM groups_ WHERE id=?",(l["group_id"],))["capacity"]
+
+
+def group_name(c, l):
+    return "Разовая группа отработки" if is_temporary_group(l) else person_name(c,"groups_",l["group_id"])
+
+
 def active_students(c, lid):
     return [r["student_id"] for r in rows(c,"SELECT student_id FROM participants WHERE lesson_id=? AND status='active'",(lid,))]
 
@@ -309,6 +327,8 @@ def log(c,rid,action,message):
 def create_request(c,lid,sid,initiator,reason):
     l=lesson(c,lid)
     check_future(l["start"])
+    if is_temporary_group(l):
+        raise RuleError("Это разовая отработка. Сначала отмените исходную замену в истории.")
     if sid not in active_students(c,lid):
         raise RuleError("Ученик не участвует в этом занятии.")
     if initiator not in ("teacher","student"):
@@ -340,7 +360,7 @@ def verify_group(c,r,l,target_id,allow_other=False):
     t=lesson(c,target_id)
     s=r["student_id"]
     check_future(t["start"])
-    if t["id"]==l["id"] or t["kind"]!="group" or t["group_id"]==l["group_id"]:
+    if not is_regular_group(l) or t["id"]==l["id"] or t["kind"]!="group" or t["group_id"]==l["group_id"]:
         raise RuleError("Выберите разовое занятие другой группы.")
     if t["subject"]!=l["subject"]:
         raise RuleError("Предмет должен совпадать.")
@@ -348,24 +368,25 @@ def verify_group(c,r,l,target_id,allow_other=False):
         raise RuleError("Нужно отдельно согласовать замену преподавателя.")
     if s in active_students(c,t["id"]):
         raise RuleError("Ученик уже записан на это занятие.")
-    if one(c,"SELECT id FROM requests WHERE status='resolved' AND source_id=? AND student_id=? AND resolution IN ('group','makeup')",(t["id"],s)):
+    if one(c,"SELECT id FROM requests WHERE status='resolved' AND source_id=? AND student_id=? AND resolution IN ('group','makeup','temp_group')",(t["id"],s)):
         raise RuleError("Участие ученика в выбранном занятии уже заменено другой отработкой.")
-    cap=one(c,"SELECT capacity FROM groups_ WHERE id=?",(t["group_id"],))["capacity"]
+    cap=group_capacity(c,t)
     if len(active_students(c,t["id"]))>=cap:
         raise RuleError("В выбранной группе нет свободных мест.")
     reject_conflicts(c,None,[s],t["start"],t["duration"],ignore=(l["id"],t["id"]))
     return t
 
 
-def replacement_duration(l):
-    # A group absence is compensated by a separate 60-minute individual lesson.
+def replacement_duration(l, mode="time"):
+    if mode=="temp_group":
+        return GROUP_DURATION
     return INDIVIDUAL_DURATION if l["kind"]=="group" else l["duration"]
 
 
-def verify_time(c,r,l,start):
+def verify_time(c,r,l,start,mode="time"):
     check_future(start)
     a=parse(start)
-    duration=replacement_duration(l)
+    duration=replacement_duration(l,mode)
     if a.date() != (a+timedelta(minutes=duration-1)).date():
         raise RuleError("В этой версии урок должен помещаться в один календарный день.")
     if start==l["start"]:
@@ -387,13 +408,13 @@ def suggestions(c,rid):
     while first<=last:
         ensure_week(c,first.isoformat())
         first+=timedelta(days=7)
-    if l["kind"]=="group":
-        for t in rows(c,"SELECT * FROM lessons WHERE kind='group' AND id<>? AND subject=? ORDER BY start",(l["id"],l["subject"])):
+    if is_regular_group(l):
+        for t in rows(c,"SELECT * FROM lessons WHERE kind='group' AND group_id IS NOT NULL AND id<>? AND subject=? ORDER BY start",(l["id"],l["subject"])):
             try:
                 verify_group(c,r,l,t["id"],True)
             except RuleError:
                 continue
-            groups.append(dict(t, same_teacher=t["teacher_id"]==l["teacher_id"], group_name=person_name(c,"groups_",t["group_id"]),teacher_name=person_name(c,"teachers",t["teacher_id"])))
+            groups.append(dict(t, same_teacher=t["teacher_id"]==l["teacher_id"], group_name=group_name(c,t),teacher_name=person_name(c,"teachers",t["teacher_id"])))
         groups.sort(key=lambda t:(not t["same_teacher"], abs((parse(t["start"])-parse(l["start"])).total_seconds())))
     options=[]
     base=parse(l["start"])
@@ -413,7 +434,7 @@ def suggestions(c,rid):
 def availability(c,rid,week,mode="time"):
     """Week of potential starts and the teacher/student events relevant to this request."""
     r,l=get_open(c,rid)
-    if mode not in ("time","group") or (mode=="group" and l["kind"]!="group"):
+    if mode not in ("time","group","temp_group") or (mode in ("group","temp_group") and not is_regular_group(l)):
         raise RuleError("Некорректный режим подбора.")
     d=ensure_week(c,week)
     until=d+timedelta(days=7)
@@ -423,7 +444,9 @@ def availability(c,rid,week,mode="time"):
     for event in rows(c,"SELECT l.*, t.name teacher_name,g.name group_name FROM lessons l JOIN teachers t ON t.id=l.teacher_id LEFT JOIN groups_ g ON g.id=l.group_id WHERE l.start>=? AND l.start<? ORDER BY l.start",(d.isoformat(),until.isoformat())):
         teacher_busy=event["teacher_id"]==l["teacher_id"]
         student_busy=r["student_id"] in active_students(c,event["id"])
-        candidate=mode=="group" and event["kind"]=="group" and event["subject"]==l["subject"] and event["group_id"]!=l["group_id"]
+        candidate=(event["subject"]==l["subject"] and
+                   ((mode=="group" and is_regular_group(event) and event["group_id"]!=l["group_id"]) or
+                    (mode=="temp_group" and is_temporary_group(event))))
         if not (teacher_busy or student_busy or candidate):
             continue
         source=event["id"]==l["id"]
@@ -431,24 +454,27 @@ def availability(c,rid,week,mode="time"):
             student_busy=False
             if l["kind"]!="group":
                 teacher_busy=False
-        info=dict(event,teacher_busy=teacher_busy,student_busy=student_busy,source=source,candidate=candidate)
+        info=dict(event,teacher_busy=teacher_busy,student_busy=student_busy,source=source,candidate=candidate,
+                  temporary=is_temporary_group(event))
+        if info["temporary"]:
+            info["group_name"]=group_name(c,event)
         if candidate:
             info.update(same_teacher=event["teacher_id"]==l["teacher_id"],
                         occupied=len(active_students(c,event["id"])),
-                        capacity=one(c,"SELECT capacity FROM groups_ WHERE id=?",(event["group_id"],))["capacity"])
+                        capacity=group_capacity(c,event))
             try:
                 verify_group(c,r,l,event["id"],True)
                 info.update(eligible=True,reason="")
             except RuleError as e:
                 info.update(eligible=False,reason=str(e))
         events.append(info)
-    duration=GROUP_DURATION if mode=="group" else replacement_duration(l)
+    duration=GROUP_DURATION if mode=="group" else replacement_duration(l,mode)
     starts=[]
-    for day_offset in range(7) if mode=="time" else ():
+    for day_offset in range(7) if mode in ("time","temp_group") else ():
         for minutes in range(9*60,21*60-duration+1,SLOT_STEP):
             start=stamp(datetime.combine(d+timedelta(days=day_offset),time(minutes//60,minutes%60)))
             try:
-                verify_time(c,r,l,start)
+                verify_time(c,r,l,start,mode)
             except RuleError:
                 continue
             starts.append(start)
@@ -467,21 +493,27 @@ def resolve(c,rid,mode,confirmed,start=None,target=None,allow_other=False):
         c.execute("UPDATE lessons SET start=? WHERE id=?",(start,l["id"]))
         target=l["id"]
         description=f"Перенос урока: {old.replace('T',' ')} → {start.replace('T',' ')}"
-    elif mode=="group" and l["kind"]=="group":
+    elif mode=="group" and is_regular_group(l):
         t=verify_group(c,r,l,target,allow_other)
         start=t["start"]
         previous=one(c,"SELECT status FROM participants WHERE lesson_id=? AND student_id=?",(target,sid))
         previous=previous["status"] if previous else None
         c.execute("UPDATE participants SET status='excused' WHERE lesson_id=? AND student_id=?",(l["id"],sid))
         c.execute("INSERT INTO participants VALUES(?,?,'active') ON CONFLICT(lesson_id,student_id) DO UPDATE SET status='active'",(target,sid))
-        description=f"Разовый перевод в {person_name(c,'groups_',t['group_id'])}: {start.replace('T',' ')}"
-    elif mode=="makeup" and l["kind"]=="group":
+        description=f"Разовый перевод в {group_name(c,t)}: {start.replace('T',' ')}"
+    elif mode in ("makeup","temp_group") and is_regular_group(l):
         check_future(start)
         ensure_week(c,monday_of(parse(start).date()).isoformat())
-        verify_time(c,r,l,start)
+        verify_time(c,r,l,start,mode)
         c.execute("UPDATE participants SET status='excused' WHERE lesson_id=? AND student_id=?",(l["id"],sid))
-        target=add_lesson(c,l["teacher_id"],None,l["subject"],"makeup",start,replacement_duration(l),[sid],l["id"])
-        description=f"Назначена индивидуальная отработка: {start.replace('T',' ')}"
+        if mode=="temp_group":
+            # Other pupils can join this occurrence, including from other regular groups.
+            # No permanent group, recurrence, or single parent lesson is created.
+            target=add_lesson(c,l["teacher_id"],None,l["subject"],"group",start,GROUP_DURATION,[sid])
+            description=f"Создана разовая группа отработки: {start.replace('T',' ')}"
+        else:
+            target=add_lesson(c,l["teacher_id"],None,l["subject"],"makeup",start,INDIVIDUAL_DURATION,[sid],l["id"])
+            description=f"Назначена индивидуальная отработка: {start.replace('T',' ')}"
     else:
         raise RuleError("Этот вариант не подходит для типа занятия.")
     c.execute("UPDATE requests SET status='resolved',resolution=?,target_id=?,old_start=?,new_start=?,resolved_at=?,prior_target_status=? WHERE id=?",
@@ -515,7 +547,7 @@ def undo(c,rid):
     else:
         if not one(c,"SELECT 1 FROM participants WHERE lesson_id=? AND student_id=? AND status='excused'",(l["id"],sid)) or sid not in active_students(c,target["id"]):
             raise RuleError("Участие уже было изменено другим действием.")
-        cap=one(c,"SELECT capacity FROM groups_ WHERE id=?",(l["group_id"],))["capacity"]
+        cap=group_capacity(c,l)
         if len(active_students(c,l["id"]))>=cap:
             raise RuleError("В исходной группе больше нет свободного места.")
         reject_conflicts(c,None,[sid],l["start"],l["duration"],ignore=(l["id"],target["id"]))
@@ -524,7 +556,9 @@ def undo(c,rid):
             c.execute("UPDATE participants SET status=? WHERE lesson_id=? AND student_id=?",(r["prior_target_status"],target["id"],sid))
         else:
             c.execute("DELETE FROM participants WHERE lesson_id=? AND student_id=?",(target["id"],sid))
-        if r["resolution"]=="makeup":
+        if r["resolution"]=="makeup" or (is_temporary_group(target) and not active_students(c,target["id"])):
+            # An empty temporary group disappears; undoing its creator's transfer
+            # while other pupils remain must not delete their lesson.
             # Never erase a lesson referenced by another request, including cancelled ones.
             if one(c,"SELECT id FROM requests WHERE source_id=?",(target["id"],)):
                 raise RuleError("К отработке привязана другая заявка; безопасная отмена невозможна.")
@@ -536,6 +570,10 @@ def undo(c,rid):
 def state(c):
     ls=rows(c,"SELECT l.*, t.name teacher_name,t.color,g.name group_name,g.capacity FROM lessons l JOIN teachers t ON t.id=l.teacher_id LEFT JOIN groups_ g ON g.id=l.group_id ORDER BY l.start,l.id")
     for l in ls:
+        l["temporary"]=is_temporary_group(l)
+        if l["temporary"]:
+            l["group_name"]=group_name(c,l)
+            l["capacity"]=TEMP_GROUP_CAPACITY
         l["participants"]=rows(c,"SELECT p.student_id,s.name,p.status FROM participants p JOIN students s ON s.id=p.student_id WHERE lesson_id=? ORDER BY s.name",(l["id"],))
     req=rows(c,"SELECT r.*,s.name student_name,l.subject,l.kind,l.start source_start,l.duration,t.name teacher_name FROM requests r JOIN students s ON s.id=r.student_id JOIN lessons l ON l.id=r.source_id JOIN teachers t ON t.id=l.teacher_id ORDER BY r.id DESC")
     return {"lessons":ls,"requests":req,"teachers":rows(c,"SELECT * FROM teachers"),"students":rows(c,"SELECT * FROM students ORDER BY name"),
