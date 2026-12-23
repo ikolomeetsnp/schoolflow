@@ -2,17 +2,31 @@
 
 Прототип CRM для онлайн-школы, предназначенный для согласования и переноса занятий. Используются вымышленные данные.
 
-## Как запустить
+## Как запустить (Windows)
 
-Требуется Python 3.10+. В терминале PowerShell в папке проекта выполните:
+Требуется [Python 3.10+](https://www.python.org/downloads/).
 
-```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe app.py
+1. Скачайте проект через **Code → Download ZIP** и распакуйте архив.
+2. Откройте папку проекта в проводнике и введите `powershell` в адресную строку. Можно также использовать терминал VS Code.
+3. Выполните по очереди:
+
+   ```powershell
+   python -m venv .venv
+   .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+   .\.venv\Scripts\python.exe app.py
+   ```
+
+4. Откройте в браузере http://127.0.0.1:5000. Демонстрационная база SQLite создаётся автоматически.
+
+Для остановки сервера нажмите Ctrl+C. При повторном запуске достаточно выполнить последнюю команду из пункта 3.
+
+**macOS/Linux:** из папки проекта выполните:
+
+```bash
+python3 -m venv .venv
+./.venv/bin/python -m pip install -r requirements.txt
+./.venv/bin/python app.py
 ```
-
-Откройте http://127.0.0.1:5000. Демонстрационная база SQLite создаётся автоматически.
 
 ## Обоснование решений
 
